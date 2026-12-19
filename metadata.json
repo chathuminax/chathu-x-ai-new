@@ -1,0 +1,6 @@
+{
+  "name": "ChathuX VPS",
+  "description": "Cloud VPS provisioning, administration, and interactive server management console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

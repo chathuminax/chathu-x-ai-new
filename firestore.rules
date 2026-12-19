@@ -1,0 +1,153 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        ('phone_number' in request.auth.token && request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 6)
+      );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'cyberchathuwa026@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidModel(m) {
+      return m in ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite-girl', 'gemini-4-hydrogen'];
+    }
+
+    function isValidUserProfile(data, pathUserId) {
+      return data.keys().hasAll(['uid', 'displayName', 'authProvider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'phoneNumber', 'authProvider', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == pathUserId && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.authProvider in ['google', 'phone']
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatThread(data, pathUserId, pathChatId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'model', 'systemPrompt', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'model', 'systemPrompt', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == pathChatId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == pathUserId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && isValidModel(data.model)
+        && data.systemPrompt is string && data.systemPrompt.size() <= 2000
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, pathUserId, pathChatId, pathMsgId) {
+      return data.keys().hasAll(['id', 'chatId', 'ownerId', 'role', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'chatId', 'ownerId', 'role', 'text', 'model', 'latencyMs', 'createdAt'])
+        && data.id is string && data.id == pathMsgId && isValidId(data.id)
+        && data.chatId is string && data.chatId == pathChatId && isValidId(data.chatId)
+        && data.ownerId is string && data.ownerId == pathUserId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.role in ['user', 'assistant']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 16000
+        && (!('model' in data) || isValidModel(data.model))
+        && (!('latencyMs' in data) || (data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 600000))
+        && data.createdAt is timestamp;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().uid == existing().uid
+            && incoming().authProvider == existing().authProvider
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'phoneNumber', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+
+      match /chats/{chatId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(chatId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(chatId)
+          && isValidChatThread(incoming(), userId, chatId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(chatId)
+          && isValidChatThread(incoming(), userId, chatId)
+          && (
+            isAdmin() ||
+            (
+              request.auth.uid == userId
+              && incoming().id == existing().id
+              && incoming().ownerId == existing().ownerId
+              && incoming().createdAt == existing().createdAt
+              && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'model', 'systemPrompt', 'messageCount', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(chatId) && (request.auth.uid == userId || isAdmin());
+
+        match /messages/{messageId} {
+          allow get: if isVerifiedUser() && isValidId(userId) && isValidId(chatId) && isValidId(messageId) && (request.auth.uid == userId || isAdmin());
+          allow list: if isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+          allow create: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(chatId)
+            && isValidId(messageId)
+            && isValidChatMessage(incoming(), userId, chatId, messageId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/chats/$(chatId))
+            && get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.ownerId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(chatId) && isValidId(messageId) && (request.auth.uid == userId || isAdmin());
+        }
+      }
+    }
+  }
+}
